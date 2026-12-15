@@ -43,6 +43,8 @@ class Engine:
         self.previous = None
         self.mute = False
         self.xruns = 0
+        self.frames = 0
+        self.block_key = None
 
     def callback(self, out, n, clock, status):
         # Read controls once per block so the two channels change together.
@@ -50,26 +52,31 @@ class Engine:
             self.xruns += 1
         config = self.config
         muted = self.mute
-        k = np.arange(n) / self.rate
-        reset = self.previous is None or any(
-            c[0] != p[0] for c, p in zip(config, self.previous)
-        )
+        if self.block_key != (self.rate, n):
+            self.block_time = np.arange(n) / self.rate
+            self.fade = np.linspace(0, 1, min(n, int(0.005 * self.rate)))
+            self.block_key = self.rate, n
+        k = self.block_time
         for i, (f, a, p, w) in enumerate(config):
-            start = 0 if reset else self.pos[i]
+            start = self.pos[i]
+            # Retune on a common sample clock. Editing A must not reset B.
+            if self.previous and f != self.previous[i][0]:
+                start = (self.frames * f / self.rate) % 1
             y = wave(start + k * f + p / 360, w) * a
             if muted:
                 y *= 0
             # Crossfade edits and ramp the output on start and stop.
-            if muted or reset or config[i] != self.previous[i]:
-                m = min(n, int(0.005 * self.rate))
+            if muted or self.previous is None or config[i] != self.previous[i]:
+                m = len(self.fade)
                 if self.previous:
                     of, oa, op, ow = self.previous[i]
                     old = wave(self.pos[i] + k[:m] * of + op / 360, ow) * oa
                 else:
                     old = 0
-                y[:m] = old + (y[:m] - old) * np.linspace(0, 1, m)
+                y[:m] = old + (y[:m] - old) * self.fade
             out[:, i] = y
             self.pos[i] = (start + n * f / self.rate) % 1
+        self.frames += n
         self.previous = config
         if muted:
             raise sd.CallbackStop
@@ -292,7 +299,8 @@ class App:
             root, bg="#080e17", bd=0, highlightthickness=1, highlightbackground=EDGE
         )
         self.canvas.pack(fill="both", expand=True, pady=(10, 0))
-        self.canvas.bind("<Configure>", lambda e: self.draw())
+        self.draw_pending = False
+        self.canvas.bind("<Configure>", lambda e: self.schedule_draw())
         self.refresh()
         self.update()
         r.after(400, self.watch)
@@ -327,7 +335,13 @@ class App:
 
     def update(self):
         self.engine.config = tuple(c.read() for c in self.channels)
-        self.draw()
+        self.schedule_draw()
+
+    def schedule_draw(self):
+        # Coalesce slider and resize events without delaying audio updates.
+        if not self.draw_pending:
+            self.draw_pending = True
+            self.r.after(16, self.draw)
 
     def preset(self, k):
         f, g, p = PRESETS[k]
@@ -338,6 +352,7 @@ class App:
         self.update()
 
     def draw(self):
+        self.draw_pending = False
         cv = self.canvas
         w = cv.winfo_width()
         h = cv.winfo_height()
@@ -420,8 +435,8 @@ class App:
                 channels=2,
                 samplerate=self.engine.rate,
                 dtype="float32",
-                blocksize=1024,
-                latency="high",
+                blocksize=512,
+                latency=0.05,
                 callback=self.engine.callback,
             )
             self.stream.start()

@@ -43,3 +43,11 @@ class StereoTests(unittest.TestCase):
         with self.assertRaises(sd.CallbackStop):
             self.engine.callback(out, len(out), None, False)
         self.assertTrue(np.all(out[240:] == 0))
+
+    def test_retuning_one_channel_preserves_the_other(self):
+        self.render()
+        self.engine.config = ((500, 0.1, 90, 0), (500, 0.2, 0, 0))
+        data = self.render(512)
+        angle = 2 * np.pi * 500 * np.arange(1024, 1536) / 48000
+        np.testing.assert_allclose(data[:, 1], 0.2 * np.sin(angle), atol=1e-6)
+        np.testing.assert_allclose(data[240:, 0], 0.1 * np.cos(angle[240:]), atol=1e-6)
